@@ -96,11 +96,14 @@ test('map markers retain real anchors and screen-sized hits after zoom; no per-s
   const marker = page.locator('[data-economic-event-marker="fixture-event-0"]');
   const anchor = await marker.getAttribute('data-anchor-x');
   const before = await marker.boundingBox();
+  const beforeRevision = Number(await viewport.getAttribute('data-map-raster-revision'));
   await page.mouse.move(before!.x, before!.y);
   await page.mouse.wheel(0, -260);
   await expect(viewport).toHaveAttribute('data-map-zoom-active', 'false');
   await expect.poll(async () => (await marker.boundingBox())?.width).toBeCloseTo(44, 0);
   await expect(marker).toHaveAttribute('data-anchor-x', anchor!);
+  // A usable earlier snapshot remains ready while its replacement decodes.
+  await expect.poll(async () => Number(await viewport.getAttribute('data-map-raster-revision'))).toBeGreaterThan(beforeRevision);
   await expect(viewport).toHaveAttribute('data-map-raster-ready', 'true');
   const revision = await viewport.getAttribute('data-map-raster-revision');
   await page.waitForTimeout(2100);

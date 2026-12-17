@@ -21,6 +21,7 @@
 - 栅格快照只能在 idle／settled 阶段、标签布局完成后或真实内容／容器变化后异步生成；生成过程不得位于 Camera RAF、pointermove、wheel burst 或运输 `500ms` 叶子时钟热路径内。快照使用固定 preload world viewBox，像素倍率限制在 `1–2× devicePixelRatio` 范围，不根据逻辑 zoom 扩大纹理尺寸。
 - 异步快照在发起和完成两个阶段都必须检查 Camera 是否 idle，并使用 generation 拒绝过期结果。`non-obvious reason`：请求时 idle 不代表解码完成时仍 idle；迟到结果不得在 active 中修改 Canvas 像素尺寸、绘制内容、ready、revision 或切换当前 fallback 承载层。手势期间的内容变化或解码完成只标记合并后的待刷新任务，旧结果仍须释放；观察既有 `data-map-zoom-active` 的 idle 边界后，从最新权威 SVG 重新生成一次。排队后再次进入 active 时继续延后，不得用逐帧轮询、额外输入监听或第二 Camera 实现。组件清理必须断开边界观察、取消排队的刷新 RAF、使旧 generation 失效；所有已解码资源均须在 `finally` 中释放，包括绘制异常和过期结果。
 - 栅格快照必须继承当前 SVG 的计算后填充、描边、字体和标签布局；其中非交互世界土地允许直接采用现有 1:110m active LOD 填充。48 州经营面、州名、路线、路线节点裁切 mask 和最终美国轮廓仍来源于同一权威 SVG，不得为快照建立第二份业务几何模型。
+- 同一次停手时，描边与事件点尺度更新共享一次快照任务。序列化时从克隆中移除已由 1:110m 填充替代的 1:10m 背景路径，避免解码不可见的大段几何。固定视场与容器尺寸未变时，刷新期间保留上一张完整快照供紧接的手势使用，仍只在 idle 提交新像素；真实 resize 必须先使旧快照失效。
 - SVG Blob 解码优先使用 `createImageBitmap`，但浏览器拒绝 SVG Blob 解码时必须自动回退到 `Image` + `decode()`；不得因为存在 `createImageBitmap` 就让其失败直接终止整次快照生成。Blob URL 必须保留到图片完成解码、绘制并释放后才 revoke，避免提前销毁导致 `snapshot-failed`。
 - `us-atlas` 州 path、世界大陆 path、中文州名基础布局、公路／铁路投影折线在模块初始化或真实容器尺寸变化之外不得重新生成。手势期间所有州 path `d`、世界 path `d`、州名基础中心和 glyph `transform` 必须保持不变。
 - `.province-map-camera-surface` 是唯一世界宿主，但在 **raster-ready 正式 active 路径中必须保持 `transform:none / will-change:auto`**；只有 `.province-map-camera-raster` 接收瞬时合成 transform。Canvas idle／settled 必须恢复 `transform:none / will-change:auto / opacity:0`，不得把完整世界长期显示为可缩放纹理。
@@ -38,6 +39,7 @@
 - 鼠标滚轮和双指缩放围绕真实屏幕焦点执行：先按当前 target viewBox 把屏幕点反求为世界坐标，再计算新倍率与新视场，并调整 center 使同一世界锚点仍位于该屏幕位置，最后按固定 world bounds clamp。
 - 鼠标／单指拖动把屏幕位移按 target viewBox 尺寸换算为世界坐标中心位移，再使用同一固定边界 clamp。不得先越界再回弹。
 - Camera 初始化／reset 必须发布唯一固定 preload world viewBox。idle 期间的栅格快照只用这个 viewBox 生成，并且不改变 current／target／committed。
+- 若拖动或缩放经边界约束后镜头没有变化，不从 idle 切换到 active，仍保留拖动后的点击抑制。
 - 输入从 idle 进入 active 时必须先判断 `data-map-raster-ready`。若快照已准备完成，权威 SVG 保持最后 settled `viewBox` 并临时 `opacity:0`，Canvas 变为可见；transient basis 仍使用快照自身的固定 preload world viewBox，只用于推导 Canvas 的“preload → current” transform，不修改 SVG。
 - raster-ready active 边界只允许一次性发布诊断状态并由 CSS 临时提升 `.province-map-camera-raster`；`.province-map-camera-surface` 必须继续 `transform:none / will-change:auto`。只有 snapshot 未就绪 fallback 才临时提升 Surface，并在进入 active 时一次把 SVG 切到 preload world viewBox。
 - active 阶段的 `requestAnimationFrame` 热路径只允许：把内存 target 规范化为 current，然后**二选一直接写一次浏览器内建 `style.transform`**——raster-ready 时写 `.province-map-camera-raster`，fallback 时写 `.province-map-camera-surface`。不得同帧写两个 transform。
@@ -142,7 +144,7 @@
 - `scripts/verify-provincial-economy.mjs`、`scripts/verify-province-map-raster-snapshot.mjs`、`scripts/verify-transport-route-lanes.mjs` 与 `scripts/verify-province-map-focus.mjs`：结构防回退。
 - `tests/dt/transport-route-map-overlays.test.ts`：锁定已保存路线不再受运输页签条件限制、path 内部普通／草稿／高亮顺序、settled 描边尺度以及 path-mask-node 层级。
 - `tests/browser/map-zoom-transient.spec.ts`：正式性能测量前必须等待 `data-map-raster-ready='true'`；同帧 wheel burst 在 raster-ready active 阶段必须是 `0` 次根 SVG `viewBox` 变化、`0` 次 Camera Surface style 变化、`1` 次 raster Canvas style 变化、`0` 次诊断属性变化；同时锁定 path/glyph 静态、active Canvas `opacity:1`、live SVG `opacity:0`、Surface `transform:none / will-change:auto`、settle 后 Canvas `opacity:0` 与 SVG `opacity:1`，并按第 11 节继续以同浏览器空帧中位数验证 `empty×2+8ms` 的输入到 RAF 间隔预算。
-- `tests/browser/map-raster-lifecycle.spec.ts`：使用真实 SVG 解码与可控制的完成屏障，在 Camera active 期间释放迟到结果；必须验证 Canvas 尺寸／revision／ready 不变、fallback 不切换、过期资源释放，以及无需额外业务更新即可在 settle 后生成新快照。不得用固定 sleep 猜测解码先后。
+- `tests/browser/map-raster-lifecycle.spec.ts`：覆盖边界无效输入、停手时单次轻量快照与刷新期间复用；使用真实 SVG 解码与可控制的完成屏障，在 Camera active 期间释放迟到结果；必须验证 Canvas 尺寸／revision／ready 不变、fallback 不切换、过期资源释放，以及无需额外业务更新即可在 settle 后生成新快照。不得用固定 sleep 猜测解码先后。
 - `tests/browser/province-map-world-boundary.spec.ts`：锁定闲置态 10m 土地填充、同源 110m 背景描边、10m 美国本土最终轮廓及背景描边复杂度预算；所有边界重复拖拽比较必须先等待 Camera settle，再以最终 viewBox 验证固定 world bounds，不得把 transient 帧误当 settled 边界。
 - `tests/browser/map-zoom-out-boundary.spec.ts`：锁定 raster-ready 缩放 active 阶段 SVG 保持当前 settled viewBox、Camera Surface transform 为 `none`、Canvas 承担唯一 transient transform、48 个 path 始终挂载，settle 后再提交最终 SVG viewBox并恢复实时几何。
 - `tests/browser/map-reset-sync.spec.ts`、`map-mobile-pinch.spec.ts`、`map-zoom-render-sync.spec.ts`、`province-map-focus.spec.ts`：重置、移动双指、settled SVG 同步、zoom-aware 州界描边和州交互不破坏同一 Camera。

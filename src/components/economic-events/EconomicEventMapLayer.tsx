@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { economicEventMapVisible, economicEventPhase, economicEventScopeLabel, layoutEconomicEventMarkers } from '../../economic-events/presentation';
 import { useNow } from '../../hooks/useNow';
 import type { ProvinceMapPoint } from '../provinces/provinceMapProjection';
@@ -13,28 +13,30 @@ export function EconomicEventMapLayer({ capitalPoints, globalPoint, hidden, onCo
   const context = useEconomicEvents();
   const now = useNow(context?.referenceNow ?? 0);
   const groupRef = useRef<SVGGElement>(null);
-  const [unitsPerPixel, setUnitsPerPixel] = useState(1);
-  useLayoutEffect(() => {
-    const svg = groupRef.current?.ownerSVGElement;
-    const viewport = svg?.closest<HTMLElement>('.province-map-static-viewport');
-    if (!svg || !viewport) return;
-    let frame: number | null = null;
-    const update = () => {
-      frame = null;
-      if (viewport.dataset.mapZoomActive === 'true') return;
-      const scale = svg.getScreenCTM()?.a;
-      if (scale && scale > 0) setUnitsPerPixel((previous) => Math.abs(previous - 1 / scale) < 0.00001 ? previous : 1 / scale);
-    };
-    const schedule = () => { if (frame === null) frame = requestAnimationFrame(update); };
-    const observer = new MutationObserver(schedule);
-    observer.observe(viewport, { attributes: true, attributeFilter: ['data-map-zoom-active'] });
-    const resize = new ResizeObserver(schedule);
-    resize.observe(viewport);
-    schedule();
-    return () => { observer.disconnect(); resize.disconnect(); if (frame !== null) cancelAnimationFrame(frame); };
-  }, []);
+  const settledUnits = useRef(1);
   const events = context?.events;
   const visible = hidden ? [] : (events ?? []).filter((event) => economicEventMapVisible(event, now));
+  const hasMarkers = visible.length > 0;
+  const subscribeToScale = useCallback((notify: () => void) => {
+    const svg = groupRef.current?.ownerSVGElement;
+    const viewport = svg?.closest<HTMLElement>('.province-map-static-viewport');
+    if (!hasMarkers || !svg || !viewport) return () => {};
+    const update = () => {
+      if (viewport.dataset.mapZoomActive === 'true') return;
+      const scale = svg.getScreenCTM()?.a;
+      if (!scale || scale <= 0 || Math.abs(settledUnits.current - 1 / scale) < 0.00001) return;
+      settledUnits.current = 1 / scale;
+      notify();
+    };
+    // Resolve the settled scale before the map's queued snapshot frame.
+    const observer = new MutationObserver(update);
+    observer.observe(viewport, { attributes: true, attributeFilter: ['data-map-zoom-active'] });
+    const resize = new ResizeObserver(update);
+    resize.observe(viewport);
+    update();
+    return () => { observer.disconnect(); resize.disconnect(); };
+  }, [hasMarkers]);
+  const unitsPerPixel = useSyncExternalStore(subscribeToScale, () => settledUnits.current);
   const phaseKey = visible.map((event) => `${event.id}:${economicEventPhase(event, now)}`).join('|');
   const markers = useMemo(
     () => layoutEconomicEventMarkers(visible, capitalPoints, globalPoint, unitsPerPixel),
