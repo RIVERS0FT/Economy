@@ -50,9 +50,19 @@ async function expectAutoSlotRow(page: Page, trigger: Locator) {
       .filter((child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains('ui-form-field'));
     const rowRect = row.getBoundingClientRect();
     const rowStyle = getComputedStyle(row);
+    // Compare the same browser's serialization of flex-start, then check the
+    // actual left edge and both gaps independently of the CSS keyword.
+    const reference = document.createElement('div');
+    reference.style.display = 'flex';
+    reference.style.justifyContent = 'flex-start';
+    reference.style.position = 'absolute';
+    document.body.append(reference);
+    const startAlignment = getComputedStyle(reference).justifyContent;
+    reference.remove();
     return {
       display: rowStyle.display,
       justifyContent: rowStyle.justifyContent,
+      startAlignment,
       flexWrap: rowStyle.flexWrap,
       gap: Number.parseFloat(rowStyle.columnGap || rowStyle.gap || '0') || 0,
       rowLeft: rowRect.left,
@@ -77,7 +87,7 @@ async function expectAutoSlotRow(page: Page, trigger: Locator) {
   expect(geometry).not.toBeNull();
   if (!geometry) return;
   expect(geometry.display).toBe('flex');
-  expect(geometry.justifyContent).toBe('flex-start');
+  expect(geometry.justifyContent).toBe(geometry.startAlignment);
   expect(geometry.flexWrap).toBe('nowrap');
   expect(geometry.fields).toHaveLength(3);
   for (const field of geometry.fields) {
