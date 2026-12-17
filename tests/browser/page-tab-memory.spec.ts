@@ -12,6 +12,12 @@ async function clickMapProvinceLabel(page: Page, provinceName: string) {
     }
     return { x: matrix.a * x + matrix.c * y + matrix.e, y: matrix.b * x + matrix.d * y + matrix.f };
   });
+  // The map stays visible behind the closing workspace. Wait until the
+  // label's actual screen point reaches its state before sending a real click.
+  await expect.poll(() => label.evaluate((element, position) => {
+    const hit = document.elementFromPoint(position.x, position.y);
+    return hit?.closest('.province-map-region')?.getAttribute('data-province-id') === element.getAttribute('data-province-id');
+  }, point)).toBe(true);
   await page.mouse.click(point.x, point.y);
 }
 
