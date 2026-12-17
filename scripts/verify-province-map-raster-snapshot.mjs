@@ -23,7 +23,7 @@ for (const text of [
   'URL.createObjectURL(blob)',
   'new Image()',
   'return decodeSvgImageElement(blob);',
-  "cloneDetailedFill.style.display = 'none'",
+  'cloneDetailedFill.remove()',
   "cloneLodFill.style.fillOpacity = '.78'",
 ]) assert.ok(rasterSource.includes(text), `地图栅格快照必须从唯一 SVG 派生并具备浏览器解码回退: ${text}`);
 for (const forbidden of [

@@ -59,6 +59,8 @@ const MOBILE_MAP_MAX_WIDTH = 720;
 const ROUTE_STROKE_MIN_SCALE = 0.5;
 const BOUNDARY_STROKE_MIN_SCALE = 0.65;
 const ROUTE_STOP_CUTOUT_PADDING = 0.5;
+const EMPTY_ROUTES: ProvinceMapRouteOverlay[] = [];
+const EMPTY_SHIPMENTS: ProvinceMapShipmentOverlay[] = [];
 
 export type ProvinceMapLens = 'political' | 'assets' | 'industry' | 'market' | 'alerts';
 
@@ -286,8 +288,8 @@ export function UsMainlandMap({
   onSelectProvince,
   lens = 'assets',
   routePicking = null,
-  routeOverlays = [],
-  shipmentOverlays = [],
+  routeOverlays: routes,
+  shipmentOverlays: shipments,
   referenceNow = Date.now(),
 }: {
   provinces: ProvinceDefinition[];
@@ -300,6 +302,8 @@ export function UsMainlandMap({
   shipmentOverlays?: ProvinceMapShipmentOverlay[];
   referenceNow?: number;
 }) {
+  const routeOverlays = routes?.length ? routes : EMPTY_ROUTES;
+  const shipmentOverlays = shipments?.length ? shipments : EMPTY_SHIPMENTS;
   const routeNodeMaskId = `province-map-route-node-mask-${useId().replace(/:/g, '')}`;
   const tooltipLayer = useWorkspaceTooltipLayer();
   const tooltipTopLayerActive = supportsTopLayerPopover() && Boolean(tooltipLayer);
@@ -314,6 +318,7 @@ export function UsMainlandMap({
   const rasterGenerationRef = useRef(0);
   const rasterRevisionRef = useRef(0);
   const rasterRefreshPendingRef = useRef(false);
+  const rasterFrameRef = useRef<number | null>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const labelRevisionRef = useRef(0);
   const [labels, setLabels] = useState<ProvinceMapLabelLayout[]>([]);
@@ -464,15 +469,12 @@ export function UsMainlandMap({
   }, []);
 
   const refreshRasterSnapshot = useCallback(() => {
+    rasterFrameRef.current = null;
     const container = viewportRef.current;
     const surface = cameraSurfaceRef.current;
     const canvas = rasterCanvasRef.current;
     if (!container || !surface || !canvas) return;
-    // A content update during input still invalidates an older decoder result.
-    // Remember the work instead of silently losing it until another prop update.
-    rasterRefreshPendingRef.current = true;
-    const generation = rasterGenerationRef.current + 1;
-    rasterGenerationRef.current = generation;
+    const generation = rasterGenerationRef.current;
     if (container.dataset.mapZoomActive === 'true') return;
     if (Number(container.dataset.mapLabelCount || 0) !== provinceMapLabelSources.length) return;
     const svg = surface.querySelector<SVGSVGElement>('.province-map-world-svg');
@@ -482,13 +484,9 @@ export function UsMainlandMap({
     if (!svg || !preloadViewBox || !(viewportWidth > 0) || !(viewportHeight > 0)) return;
 
     rasterRefreshPendingRef.current = false;
-    container.dataset.mapRasterReady = 'false';
-    container.dataset.mapRasterError = '';
     const rasterScale = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
     const pixelWidth = Math.max(1, Math.round(viewportWidth * rasterScale));
     const pixelHeight = Math.max(1, Math.round(viewportHeight * rasterScale));
-    container.dataset.mapRasterScale = rasterScale.toFixed(2);
-    container.dataset.mapRasterPixelSize = `${pixelWidth}x${pixelHeight}`;
 
     void createProvinceMapRasterSnapshot(svg, preloadViewBox, pixelWidth, pixelHeight).then((snapshot) => {
       try {
@@ -505,13 +503,16 @@ export function UsMainlandMap({
           container.dataset.mapRasterError = 'context-unavailable';
           return;
         }
-        canvas.width = pixelWidth;
-        canvas.height = pixelHeight;
+        // Keep the last complete texture usable until its replacement is decoded.
+        if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+        if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
         context.clearRect(0, 0, pixelWidth, pixelHeight);
         context.imageSmoothingEnabled = true;
         context.imageSmoothingQuality = 'high';
         context.drawImage(snapshot.image, 0, 0, pixelWidth, pixelHeight);
         rasterRevisionRef.current += 1;
+        container.dataset.mapRasterScale = rasterScale.toFixed(2);
+        container.dataset.mapRasterPixelSize = `${pixelWidth}x${pixelHeight}`;
         container.dataset.mapRasterRevision = String(rasterRevisionRef.current);
         container.dataset.mapRasterReady = 'true';
         container.dataset.mapRasterError = '';
@@ -529,6 +530,17 @@ export function UsMainlandMap({
     });
   }, []);
 
+  // Invalidate immediately, including a decode already in flight. Stroke scales,
+  // event markers and React content all share one pending snapshot of the SVG.
+  const queueRasterRefresh = useCallback(() => {
+    const container = viewportRef.current;
+    if (!container) return;
+    rasterGenerationRef.current += 1;
+    rasterRefreshPendingRef.current = true;
+    if (container.dataset.mapZoomActive === 'true' || rasterFrameRef.current !== null) return;
+    rasterFrameRef.current = requestAnimationFrame(refreshRasterSnapshot);
+  }, [refreshRasterSnapshot]);
+
   useLayoutEffect(() => {
     const container = viewportRef.current;
     const surface = cameraSurfaceRef.current;
@@ -536,68 +548,65 @@ export function UsMainlandMap({
     cameraRef.current?.destroy();
     cameraRef.current = createProvinceMapCamera(container, surface, { focusBounds: provinceMapMainlandFocusBounds });
     updateViewportMetadata(container);
-    if (updateSettledStrokeScales(container)) rasterRefreshPendingRef.current = true;
-    let idleRefreshFrame: number | null = null;
-    const queueIdleRefresh = () => {
-      if (idleRefreshFrame !== null) return;
-      idleRefreshFrame = requestAnimationFrame(() => {
-        idleRefreshFrame = null;
-        refreshRasterSnapshot();
-      });
-    };
+    updateSettledStrokeScales(container);
     // Observe only the existing active/idle boundary, never Camera frame writes.
     const settleObserver = new MutationObserver(() => {
       if (container.dataset.mapZoomActive === 'true') return;
-      if (updateSettledStrokeScales(container)) rasterRefreshPendingRef.current = true;
-      if (rasterRefreshPendingRef.current) queueIdleRefresh();
+      if (updateSettledStrokeScales(container) || rasterRefreshPendingRef.current) queueRasterRefresh();
     });
     settleObserver.observe(container, { attributes: true, attributeFilter: ['data-map-zoom-active'] });
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      if (!container.clientWidth || !container.clientHeight) return;
+      if (container.dataset.mapContainViewport === `${container.clientWidth}x${container.clientHeight}`) return;
+      // Only a real resize changes the fixed world coverage of the old pixels.
+      container.dataset.mapRasterReady = 'false';
       updateViewportMetadata(container);
       cameraRef.current?.reset();
-      if (updateSettledStrokeScales(container)) rasterRefreshPendingRef.current = true;
-      queueIdleRefresh();
+      updateSettledStrokeScales(container);
+      queueRasterRefresh();
     });
     observer?.observe(container);
     return () => {
       observer?.disconnect();
       settleObserver.disconnect();
-      if (idleRefreshFrame !== null) cancelAnimationFrame(idleRefreshFrame);
+      if (rasterFrameRef.current !== null) cancelAnimationFrame(rasterFrameRef.current);
+      rasterFrameRef.current = null;
       rasterGenerationRef.current += 1;
       rasterRefreshPendingRef.current = false;
       container.dataset.mapRasterReady = 'false';
       cameraRef.current?.destroy();
       cameraRef.current = null;
     };
-  }, [refreshRasterSnapshot, updateViewportMetadata]);
+  }, [queueRasterRefresh, updateViewportMetadata]);
 
   useLayoutEffect(() => {
     const container = viewportRef.current;
     if (!container) return undefined;
     let cancelled = false;
+    const fontFamily = getComputedStyle(container).fontFamily || 'sans-serif';
     const renderLabels = () => {
       if (cancelled) return;
-      const fontFamily = getComputedStyle(container).fontFamily || 'sans-serif';
       const nextLabels = layoutProvinceMapLabels(provinceMapLabelSources, provinceMapProjection, fontFamily);
       labelRevisionRef.current += 1;
       container.dataset.mapLabelLayoutRevision = String(labelRevisionRef.current);
-      container.dataset.mapLabelCount = String(nextLabels.length);
       container.dataset.mapCurvedLabelCount = String(nextLabels.filter((label) => label.curved).length);
       container.dataset.mapLabelMode = 'curved-chinese-full-name';
       container.dataset.mapLabelGeometryMode = 'static-world-natural-ratio-rigid-glyphs';
       container.dataset.mapLabelCameraMode = 'shared-static-world';
       setLabels(nextLabels);
     };
-    renderLabels();
-    void document.fonts?.ready.then(renderLabels);
+    // Measure once with the map face, independently of unrelated page fonts.
+    // On load failure the same font stack still provides the platform fallback.
+    const names = provinceMapLabelSources.map((source) => source.provinceName).join('');
+    if (document.fonts) void document.fonts.load(`600 24px ${fontFamily}`, names).then(renderLabels, renderLabels);
+    else renderLabels();
     return () => { cancelled = true; };
   }, []);
 
+  const shipmentTime = shipmentOverlays.length ? referenceNow : null;
   useLayoutEffect(() => {
-    if (labels.length !== provinceMapLabelSources.length) return undefined;
-    const frame = requestAnimationFrame(refreshRasterSnapshot);
-    return () => cancelAnimationFrame(frame);
-  }, [data, labels, referenceNow, refreshRasterSnapshot, routeOverlays, selectedProvinceId, shipmentOverlays]);
+    if (labels.length === provinceMapLabelSources.length) queueRasterRefresh();
+  }, [data, labels, queueRasterRefresh, routeOverlays, routePickingActive, selectedProvinceId, shipmentOverlays, shipmentTime]);
 
   useEffect(() => {
     const container = viewportRef.current;
@@ -687,6 +696,7 @@ export function UsMainlandMap({
           onPointerMove={handlePointerMove}
           onPointerDown={() => { setHoveredProvinceId(null); setHoveredShipmentId(null); }}
           onWheelCapture={() => { setHoveredProvinceId(null); setHoveredShipmentId(null); }}
+          data-map-label-count={labels.length}
           data-map-world-path-count={provinceMapWorld.length}
           data-map-world-shadow-path-count="1"
           data-map-world-fill-path-count="1"
@@ -849,7 +859,7 @@ export function UsMainlandMap({
                     </g>
                   ))}
                 </g>
-                <EconomicEventMapLayer capitalPoints={capitalPointByProvinceId} globalPoint={globalEventPoint} hidden={routePickingActive} onContentChange={refreshRasterSnapshot} />
+                <EconomicEventMapLayer capitalPoints={capitalPointByProvinceId} globalPoint={globalEventPoint} hidden={routePickingActive} onContentChange={queueRasterRefresh} />
                 <g className="province-map-shipments" data-map-clock-scope="shipment-leaf">
                   {shipmentOverlays.length > 0 ? (
                     <LiveServerTime referenceNow={referenceNow} intervalMs={500}>

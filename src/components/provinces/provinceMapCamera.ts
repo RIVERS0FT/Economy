@@ -481,6 +481,12 @@ export function createProvinceMapCamera(
   };
 
   const scheduleWrite = (mode: Exclude<CameraInputMode, 'idle' | 'reset'>) => {
+    // A clamped drag or wheel at the limit must not swap a sharp, stationary
+    // map for a snapshot. Keep any pending frame and the drag/click arbitration.
+    if (target.zoom === current.zoom && target.centerX === current.centerX && target.centerY === current.centerY) {
+      if (active) scheduleSettle();
+      return;
+    }
     inputMode = mode;
     if (!active) {
       prepareTransientSurface();
@@ -600,9 +606,13 @@ export function createProvinceMapCamera(
     const delta = normalizeWheelDelta(event, container);
     if (!Number.isFinite(delta) || Math.abs(delta) < 0.01) return;
     if (Math.abs(event.deltaX) > Math.abs(event.deltaY) * 1.2) return;
-    if (!active) interactionBounds = null;
     event.preventDefault();
     event.stopPropagation();
+    if ((delta > 0 && target.zoom === PROVINCE_MAP_ZOOM_MIN) || (delta < 0 && target.zoom === PROVINCE_MAP_ZOOM_MAX)) {
+      if (active) scheduleSettle();
+      return;
+    }
+    if (!active) interactionBounds = null;
     const logStep = clamp(
       -delta * WHEEL_ZOOM_SENSITIVITY,
       -MAX_WHEEL_LOG_STEP,

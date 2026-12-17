@@ -55,7 +55,9 @@ function applySnapshotWorldLod(sourceSvg: SVGSVGElement, cloneSvg: SVGSVGElement
   const cloneLodFill = cloneSvg.querySelector<SVGPathElement>('.province-map-world-shadow');
   if (!sourceDetailedFill || !cloneDetailedFill || !cloneLodFill) return;
 
-  cloneDetailedFill.style.display = 'none';
+  // A hidden path still goes through XML serialization and the image decoder.
+  // Only the snapshot uses the lighter coastline, leave the live 10m path intact.
+  cloneDetailedFill.remove();
   cloneLodFill.style.fill = getComputedStyle(sourceDetailedFill).fill;
   cloneLodFill.style.fillOpacity = '.78';
 }
